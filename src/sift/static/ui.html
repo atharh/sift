@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Candidates | sift</title>
+  <link rel="stylesheet" href="/static/ui.css">
+</head>
+<body>
+  <header>
+    <a href="#main-heading" class="skip-link visually-hidden">Skip to content</a>
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-name">sift</span>
+        <span class="brand-meta" id="brand-meta">local review</span>
+      </div>
+      <nav aria-label="Views" id="main-nav">
+        <button type="button" data-view="candidates" aria-current="page">
+          Candidates <span class="badge" id="badge-candidates">0</span>
+        </button>
+        <button type="button" data-view="corrections">Corrections</button>
+        <button type="button" data-view="drift">Drift</button>
+        <button type="button" data-view="unused-skills">Unused skills</button>
+        <button type="button" data-view="digest">Digest</button>
+        <button type="button" data-view="archive">
+          Archive <span class="badge" id="badge-archive">0</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <div id="health-banner" role="status" aria-live="polite"></div>
+
+  <main id="app"></main>
+
+  <div class="status-region" aria-live="polite" aria-atomic="true" id="status-region"></div>
+
+  <dialog id="tick-dialog" closedby="any" aria-labelledby="tick-dialog-title">
+    <h1 id="tick-dialog-title">Mark candidate as implemented</h1>
+    <p id="tick-dialog-desc"></p>
+    <form method="dialog" id="tick-form">
+      <div class="field">
+        <label for="tick-note">Optional note (e.g. skill name, script path, or rule)</label>
+        <input id="tick-note" name="note" type="text" autofocus>
+      </div>
+      <div class="dialog-actions">
+        <button type="submit" class="btn" value="cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" value="confirm">Tick &amp; commit</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="reject-dialog" closedby="any" aria-labelledby="reject-dialog-title">
+    <h1 id="reject-dialog-title">Reject candidate?</h1>
+    <p id="reject-dialog-desc"></p>
+    <form method="dialog">
+      <div class="dialog-actions">
+        <button type="submit" class="btn" value="cancel" autofocus>Cancel</button>
+        <button type="submit" class="btn btn-danger" value="confirm">Delete line &amp; commit</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/ui.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "sift",
+  "description": "Review the skill candidates sift counts from your coding-agent sessions, build skills from archived evidence, and search past sessions.",
+  "author": {
+    "name": "Athar Hameed",
+    "url": "https://github.com/atharh"
+  },
+  "repository": "https://github.com/atharh/sift"
+}
