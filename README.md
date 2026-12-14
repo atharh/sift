@@ -96,7 +96,7 @@ All consumer outputs live together as plain Markdown under `<state_dir>` (`~/.lo
 - **`corrections.md`** — recurring user corrections grouped across sessions, proposing a structural guardrail/hook once a mistake repeats.
 - **`drift.md`** — installed skills that sessions skipped or worked around, with concrete proposed `SKILL.md` edits.
 
-Run `uv run sift ui` to open a zero-dependency local web interface (`127.0.0.1:8765`) for triaging `skill-candidates.md`, reading all four reports, and searching/reading archived transcripts across repos and agents.
+Run `uv run sift ui` to open a zero-dependency local web interface (`127.0.0.1:8765`) for triaging `skill-candidates.md`, reading all four reports, searching/reading archived transcripts across repos and agents, and syncing the archive on demand (`Sync archive` — zero LLM calls).
 
 ## Architecture
 
@@ -127,20 +127,20 @@ When using the default `claude` backend, every `claude -p` call runs with `--no-
 
 Keep one **private** git repository for `<state_dir>/transcripts/`. Each machine writes one file per unique session ID (so pushes never conflict), and only the primary machine runs analysis.
 
-On a **satellite computer** (macOS or Linux — no `claude` CLI needed):
+On a **satellite computer** (macOS or Linux — no `claude` CLI needed; add `--every 30m` or `--every 1h` to sync continuously instead of once daily):
 
 ```sh
 git clone https://github.com/atharh/sift.git ~/sift
-uv run --directory ~/sift sift setup --role archive --transcripts-repo <private-transcripts-repo-url>
+uv run --directory ~/sift sift setup --role archive --transcripts-repo <private-transcripts-repo-url> --every 30m
 ```
 
-On the **primary analysis machine**:
+On the **primary analysis machine** (`--archive-every` adds a separate zero-LLM archive sync job alongside nightly `sift run`):
 
 ```sh
-uv run --directory ~/sift sift setup --role primary --transcripts-repo <private-transcripts-repo-url>
+uv run --directory ~/sift sift setup --role primary --transcripts-repo <private-transcripts-repo-url> --at 03:15 --archive-every 30m
 ```
 
-`sift setup` is idempotent: it merges `~/.config/sift/config.json`, clones the transcripts repo if needed, installs a daily schedule (`launchd` on macOS, `crontab` on Linux), and verifies `sift archive`. On a primary machine that only consumes synced transcripts from other machines, run `sift run --no-archive`.
+`sift setup` is idempotent: it merges `~/.config/sift/config.json`, clones the transcripts repo if needed, installs the schedule (`launchd` on macOS, `crontab` on Linux — `run` and `archive` use separate job labels so they can run on different cadences), and verifies `sift archive`. On a primary machine that only consumes synced transcripts from other machines, run `sift run --no-archive`.
 
 ## Configuration
 
@@ -187,11 +187,11 @@ With [`just`](https://just.systems/) installed, run `just` to list shorthand rec
 
 ```sh
 uv run sift ui [--port 8765] [--no-open] # open local web UI to review candidates, reports, and transcripts
-uv run sift setup --role {archive,primary} [--transcripts-repo URL] [--backend NAME] [--at HH:MM]
+uv run sift setup --role {archive,primary} [--transcripts-repo URL] [--backend NAME] [--at HH:MM] [--every 30m|1h] [--archive-every 30m|1h]
 uv run sift archive                      # compact new/changed agent transcripts into the archive (no LLM)
 uv run sift run [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--no-write] [--no-archive] [--consumer NAME]
 uv run sift merge [--method buckets|single] [--dry-run]
-uv run sift schedule install|uninstall|run-now [--at HH:MM] [--command run|archive]
+uv run sift schedule install|uninstall|run-now [--at HH:MM | --every 30m|1h] [--command run|archive]
 uv run sift compact TRANSCRIPT.jsonl...
 uv run sift extract [--model sonnet] TRANSCRIPT   # archived .md or raw .jsonl
 ```

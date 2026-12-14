@@ -220,3 +220,35 @@ def test_dispatch_serves_ui_api_and_blocks_cross_origin_post(settings: Settings)
     )
     assert status == 200
     assert json.loads(data.decode("utf-8"))["ok"] is True
+
+
+def test_archive_sync_endpoint_runs_archive_and_guards_origin(settings: Settings, monkeypatch) -> None:
+    calls: list[int] = []
+
+    def fake_archive(cfg: Settings, warnings: list[str] | None = None) -> int:
+        calls.append(1)
+        if len(calls) == 2 and warnings is not None:
+            warnings.append("archive push failed: offline")
+        return 2 if len(calls) == 1 else 0
+
+    monkeypatch.setattr(archive, "archive", fake_archive)
+
+    # Cross-origin POST is rejected with 403.
+    status, _, _ = ui.dispatch(settings, "POST", "/api/archive/sync", origin="https://evil.example")
+    assert status == 403
+    assert calls == []
+
+    # Same-origin POST succeeds and reports updated transcript count.
+    status, _, data = ui.dispatch(settings, "POST", "/api/archive/sync", origin="http://127.0.0.1:8765")
+    assert status == 200
+    body = json.loads(data.decode("utf-8"))
+    assert body["ok"] is True
+    assert body["archived"] == 2
+    assert "2 transcripts updated" in body["message"]
+
+    # Sync warnings return 502 with error details.
+    status, _, data = ui.dispatch(settings, "POST", "/api/archive/sync", origin="http://127.0.0.1:8765")
+    assert status == 502
+    body = json.loads(data.decode("utf-8"))
+    assert body["ok"] is False
+    assert "offline" in body["message"]

@@ -35,9 +35,16 @@ def test_setup_archive_role_clones_writes_config_schedules_and_is_idempotent(
     scheduled: list[tuple[int, int, str]] = []
 
     def fake_install(
-        h: int, m: int, log: Path, subcommand: str = "run", backend: str | None = "claude"
+        h: int,
+        m: int,
+        log: Path,
+        subcommand: str = "run",
+        backend: str | None = "claude",
+        *,
+        every_minutes: int | None = None,
     ) -> str:
         scheduled.append((h, m, subcommand))
+        _ = every_minutes
         return "launchd"
 
     monkeypatch.setattr(schedule, "install", fake_install)
@@ -75,12 +82,18 @@ def test_setup_primary_role_configures_backend_and_schedules_run(
 ) -> None:
     cfg = tmp_path / "config.json"
     state = tmp_path / "state"
-    scheduled: list[str] = []
+    scheduled: list[tuple[str, int | None]] = []
 
     def record_install(
-        h: int, m: int, log: Path, subcommand: str = "run", backend: str | None = "claude"
+        h: int,
+        m: int,
+        log: Path,
+        subcommand: str = "run",
+        backend: str | None = "claude",
+        *,
+        every_minutes: int | None = None,
     ) -> str:
-        scheduled.append(subcommand)
+        scheduled.append((subcommand, every_minutes))
         return "cron"
 
     monkeypatch.setattr(schedule, "install", record_install)
@@ -89,12 +102,13 @@ def test_setup_primary_role_configures_backend_and_schedules_run(
         role="primary",
         backend="codex",
         state_dir=str(state),
+        archive_every="30m",
         verify=False,
         config_path=cfg,
     )
     loaded = config.load(cfg)
     assert loaded.backend == "codex"
-    assert scheduled == ["run"]
+    assert scheduled == [("run", None), ("archive", 30)]
 
 
 def test_setup_refuses_to_clobber_non_empty_non_git_transcripts_dir(tmp_path: Path) -> None:
@@ -147,6 +161,8 @@ def test_cli_setup_passes_flags(monkeypatch: pytest.MonkeyPatch, capsys: pytest.
         "state_dir": None,
         "backend": None,
         "at": "04:00",
+        "every": None,
+        "archive_every": None,
         "install_schedule": True,
         "verify": False,
     }

@@ -326,6 +326,34 @@ def _digest_health(state_dir: Path) -> tuple[bool, list[str]]:
     return stale, warnings
 
 
+def sync_archive(settings: Settings) -> dict[str, Any]:
+    """Run `sift archive` (zero LLM calls: pull, compact local sessions, and push if archive_sync is on)."""
+    warnings: list[str] = []
+    with _WRITE_LOCK:
+        try:
+            archived = archive.archive(settings, warnings=warnings)
+        except Exception as error:  # noqa: BLE001 - surface unexpected archive failure cleanly to UI
+            detail = str(error)[:200]
+            return {
+                "ok": False,
+                "archived": 0,
+                "warnings": [detail],
+                "message": f"Archive sync failed: {detail}",
+            }
+    with _CACHE_LOCK:
+        _TRANSCRIPT_META_CACHE.clear()
+    noun = "transcript" if archived == 1 else "transcripts"
+    if warnings:
+        return {
+            "ok": False,
+            "archived": archived,
+            "warnings": warnings,
+            "message": f"Archived {archived} {noun}, with warnings: {'; '.join(warnings)}",
+        }
+    summary = f"Synced archive ({archived} {noun} updated)" if archived else "Synced archive (up to date)"
+    return {"ok": True, "archived": archived, "warnings": [], "message": summary}
+
+
 def overview(settings: Settings) -> dict[str, Any]:
     cand = list_candidates(settings)
     folder = archive.archive_dir(settings)
@@ -414,6 +442,10 @@ def dispatch(
     if method == "POST":
         if not _is_local_origin(origin):
             return _json_response({"ok": False, "error": "forbidden origin"}, HTTPStatus.FORBIDDEN)
+        if path == "/api/archive/sync":
+            result = sync_archive(settings)
+            status = HTTPStatus.OK if result["ok"] else HTTPStatus.BAD_GATEWAY
+            return _json_response(result, status)
         if path != "/api/candidates/action":
             return _json_response({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         try:

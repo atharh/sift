@@ -7,6 +7,7 @@ const state = {
   archiveRepo: '',
   archiveAgent: '',
   archiveData: null,
+  archiveSyncing: false,
   selectedTranscript: null,
   pendingAction: null,
 };
@@ -347,6 +348,13 @@ function renderArchive() {
     el('div', { class: 'field' }, el('label', { for: 'arch-repo' }, 'Repo'), repoSelect),
     el('div', { class: 'field' }, el('label', { for: 'arch-agent' }, 'Agent'), agentSelect),
     el('button', { type: 'submit', class: 'btn btn-primary' }, 'Search'),
+    el('button', {
+      type: 'button',
+      class: 'btn',
+      id: 'sync-archive-btn',
+      disabled: state.archiveSyncing,
+      onclick: () => syncArchive(),
+    }, state.archiveSyncing ? 'Syncing…' : 'Sync archive'),
   );
   app.append(form);
 
@@ -400,6 +408,21 @@ function renderTranscriptReader(reader) {
     }
   } else {
     reader.append(el('p', { class: 'subtitle', style: 'margin: 0;' }, 'Select a session to read its archived transcript.'));
+  }
+}
+
+async function syncArchive() {
+  if (state.archiveSyncing) return;
+  state.archiveSyncing = true;
+  if (state.view === 'archive') renderArchive();
+  try {
+    const res = await api('/api/archive/sync', { method: 'POST' });
+    announce(res.message || 'Synced archive');
+  } catch (err) {
+    announce(err.message, true);
+  } finally {
+    state.archiveSyncing = false;
+    await Promise.all([loadArchive(), refreshOverview()]).catch(() => {});
   }
 }
 

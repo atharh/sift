@@ -69,6 +69,8 @@ def setup(
     state_dir: str | None = None,
     backend: str | None = None,
     at: str = "03:00",
+    every: str | None = None,
+    archive_every: str | None = None,
     install_schedule: bool = True,
     verify: bool = True,
     config_path: Path | None = None,
@@ -77,6 +79,8 @@ def setup(
     if role not in ROLES:
         raise ValueError(f"unknown role {role!r}: expected one of {', '.join(ROLES)}")
     hour, minute = parse_time(at)
+    every_minutes = schedule.parse_interval(every) if every is not None else None
+    archive_every_minutes = schedule.parse_interval(archive_every) if archive_every is not None else None
     cfg_path = config_path or config.config_file()
 
     steps: list[str] = []
@@ -95,8 +99,33 @@ def setup(
     if install_schedule:
         subcommand = "archive" if role == "archive" else "run"
         log = settings.state_dir / "sift.log"
-        installed = schedule.install(hour, minute, log, subcommand=subcommand, backend=settings.backend)
-        steps.append(f"scheduled `sift {subcommand}` via {installed}, daily at {at}, logging to {log}")
+        installed = schedule.install(
+            hour,
+            minute,
+            log,
+            subcommand=subcommand,
+            backend=settings.backend,
+            every_minutes=every_minutes,
+        )
+        cadence = (
+            f"every {schedule.format_interval(every_minutes)}"
+            if every_minutes is not None
+            else f"daily at {at}"
+        )
+        steps.append(f"scheduled `sift {subcommand}` via {installed}, {cadence}, logging to {log}")
+        if role == "primary" and archive_every_minutes is not None:
+            archive_installed = schedule.install(
+                hour,
+                minute,
+                log,
+                subcommand="archive",
+                backend=None,
+                every_minutes=archive_every_minutes,
+            )
+            steps.append(
+                f"scheduled `sift archive` via {archive_installed}, "
+                f"every {schedule.format_interval(archive_every_minutes)}, logging to {log}"
+            )
 
     if verify:
         warnings: list[str] = []

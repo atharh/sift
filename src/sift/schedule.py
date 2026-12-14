@@ -1,23 +1,55 @@
-"""Run sift daily with launchd (macOS) or cron (Linux).
+"""Run sift on a schedule with launchd (macOS) or cron (Linux).
 
-On macOS, launchd runs a job that was due while the machine slept as soon as it
-wakes. On Linux, a tagged crontab entry schedules the same daily command. Each
-run catches up on every transcript since the last one, so a closed laptop loses
-nothing.
+Supports either a daily time (`--at HH:MM`) or a repeating interval (`--every 30m`,
+`--every 1h`, etc.). `run` and `archive` use distinct job labels/markers so a primary
+machine can run nightly analysis alongside frequent zero-LLM archive syncs.
 """
 
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 LABEL = "dev.sift.schedule"
+ARCHIVE_LABEL = "dev.sift.archive"
 LEGACY_LABELS = ("com.github.atharh.sift",)
 CRON_MARKER = "# sift-schedule"
+ARCHIVE_CRON_MARKER = "# sift-archive"
 SUBCOMMANDS = ("run", "archive")
 CLI_BINARIES = {"claude": "claude", "codex": "codex", "gemini": "gemini"}
+INTERVAL_RE = re.compile(r"^(\d+)\s*([mh])$", re.IGNORECASE)
+VALID_INTERVAL_MINUTES = frozenset({1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720})
+
+
+def label_for(subcommand: str) -> str:
+    return ARCHIVE_LABEL if subcommand == "archive" else LABEL
+
+
+def cron_marker_for(subcommand: str) -> str:
+    return ARCHIVE_CRON_MARKER if subcommand == "archive" else CRON_MARKER
+
+
+def parse_interval(value: str) -> int:
+    """Parse an interval like `'30m'` or `'1h'` into minutes supported by both launchd and cron."""
+    match = INTERVAL_RE.match(value.strip())
+    if not match:
+        raise ValueError(f"invalid interval {value!r}: expected e.g. '15m', '30m', '1h', '2h', '6h'")
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    minutes = amount * 60 if unit == "h" else amount
+    if minutes not in VALID_INTERVAL_MINUTES:
+        raise ValueError(
+            f"unsupported interval {value!r}: use a divisor of 60m (e.g. 5m, 10m, 15m, 20m, 30m) "
+            "or a divisor of 24h (1h, 2h, 3h, 4h, 6h, 8h, 12h)"
+        )
+    return minutes
+
+
+def format_interval(minutes: int) -> str:
+    return f"{minutes // 60}h" if minutes >= 60 and minutes % 60 == 0 else f"{minutes}m"
 
 
 def plist_path(label: str = LABEL) -> Path:
@@ -59,18 +91,34 @@ def plist(
     path_env: str,
     command: Path,
     subcommand: str = "run",
+    *,
+    every_minutes: int | None = None,
 ) -> bytes:
-    return plistlib.dumps(
-        {
-            "Label": LABEL,
-            "ProgramArguments": [str(command), subcommand],
-            "StartCalendarInterval": {"Hour": hour, "Minute": minute},
-            "EnvironmentVariables": {"PATH": path_env, "HOME": str(Path.home())},
-            "StandardOutPath": str(log),
-            "StandardErrorPath": str(log),
-            "WorkingDirectory": str(Path.home()),
-        }
-    )
+    payload: dict[str, object] = {
+        "Label": label_for(subcommand),
+        "ProgramArguments": [str(command), subcommand],
+        "EnvironmentVariables": {"PATH": path_env, "HOME": str(Path.home())},
+        "StandardOutPath": str(log),
+        "StandardErrorPath": str(log),
+        "WorkingDirectory": str(Path.home()),
+    }
+    if every_minutes is not None:
+        payload["StartInterval"] = every_minutes * 60
+    else:
+        payload["StartCalendarInterval"] = {"Hour": hour, "Minute": minute}
+    return plistlib.dumps(payload)
+
+
+def _cron_schedule(hour: int, minute: int, every_minutes: int | None) -> str:
+    if every_minutes is None:
+        return f"{minute} {hour} * * *"
+    if every_minutes == 1:
+        return "* * * * *"
+    if every_minutes < 60:
+        return f"*/{every_minutes} * * * *"
+    if every_minutes == 60:
+        return "0 * * * *"
+    return f"0 */{every_minutes // 60} * * *"
 
 
 def cron_line(
@@ -80,8 +128,12 @@ def cron_line(
     path_env: str,
     command: Path,
     subcommand: str = "run",
+    *,
+    every_minutes: int | None = None,
 ) -> str:
-    return f'{minute} {hour} * * * PATH="{path_env}" "{command}" {subcommand} >> "{log}" 2>&1 {CRON_MARKER}'
+    expr = _cron_schedule(hour, minute, every_minutes)
+    marker = cron_marker_for(subcommand)
+    return f'{expr} PATH="{path_env}" "{command}" {subcommand} >> "{log}" 2>&1 {marker}'
 
 
 def domain() -> str:
@@ -96,23 +148,41 @@ def _remove_legacy_launchd() -> None:
             old_path.unlink(missing_ok=True)
 
 
-def _install_launchd(hour: int, minute: int, log: Path, subcommand: str, backend: str | None) -> str:
-    path = plist_path()
+def _install_launchd(
+    hour: int,
+    minute: int,
+    log: Path,
+    subcommand: str,
+    backend: str | None,
+    every_minutes: int | None,
+) -> str:
+    path = plist_path(label_for(subcommand))
     path.parent.mkdir(parents=True, exist_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
     path_env = search_path(backend if subcommand == "run" else None)
-    path.write_bytes(plist(hour, minute, log, path_env, sift_command(), subcommand))
-    _remove_legacy_launchd()
+    path.write_bytes(
+        plist(hour, minute, log, path_env, sift_command(), subcommand, every_minutes=every_minutes)
+    )
+    if subcommand == "run":
+        _remove_legacy_launchd()
     subprocess.run(["launchctl", "bootout", domain(), str(path)], capture_output=True)
     subprocess.run(["launchctl", "bootstrap", domain(), str(path)], check=True)
     return str(path)
 
 
-def _uninstall_launchd() -> None:
-    _remove_legacy_launchd()
-    path = plist_path()
-    subprocess.run(["launchctl", "bootout", domain(), str(path)], capture_output=True)
-    path.unlink(missing_ok=True)
+def _uninstall_launchd(subcommand: str | None = None) -> None:
+    labels: tuple[str, ...]
+    if subcommand is None:
+        _remove_legacy_launchd()
+        labels = (LABEL, ARCHIVE_LABEL)
+    else:
+        if subcommand == "run":
+            _remove_legacy_launchd()
+        labels = (label_for(subcommand),)
+    for label in labels:
+        path = plist_path(label)
+        subprocess.run(["launchctl", "bootout", domain(), str(path)], capture_output=True)
+        path.unlink(missing_ok=True)
 
 
 def _read_crontab() -> list[str]:
@@ -127,18 +197,27 @@ def _write_crontab(lines: list[str]) -> None:
     subprocess.run(["crontab", "-"], input=text, text=True, check=True)
 
 
-def _install_cron(hour: int, minute: int, log: Path, subcommand: str, backend: str | None) -> str:
+def _install_cron(
+    hour: int,
+    minute: int,
+    log: Path,
+    subcommand: str,
+    backend: str | None,
+    every_minutes: int | None,
+) -> str:
     log.parent.mkdir(parents=True, exist_ok=True)
     path_env = search_path(backend if subcommand == "run" else None)
-    entry = cron_line(hour, minute, log, path_env, sift_command(), subcommand)
-    kept = [line for line in _read_crontab() if CRON_MARKER not in line]
+    marker = cron_marker_for(subcommand)
+    entry = cron_line(hour, minute, log, path_env, sift_command(), subcommand, every_minutes=every_minutes)
+    kept = [line for line in _read_crontab() if marker not in line]
     kept.append(entry)
     _write_crontab(kept)
     return "crontab"
 
 
-def _uninstall_cron() -> None:
-    kept = [line for line in _read_crontab() if CRON_MARKER not in line]
+def _uninstall_cron(subcommand: str | None = None) -> None:
+    markers = (CRON_MARKER, ARCHIVE_CRON_MARKER) if subcommand is None else (cron_marker_for(subcommand),)
+    kept = [line for line in _read_crontab() if not any(m in line for m in markers)]
     _write_crontab(kept)
 
 
@@ -148,24 +227,30 @@ def install(
     log: Path,
     subcommand: str = "run",
     backend: str | None = "claude",
+    *,
+    every_minutes: int | None = None,
 ) -> str:
     if subcommand not in SUBCOMMANDS:
         raise ValueError(f"unsupported schedule subcommand: {subcommand!r}")
+    if every_minutes is not None and every_minutes not in VALID_INTERVAL_MINUTES:
+        raise ValueError(f"unsupported interval: {every_minutes} minutes")
     if sys.platform == "darwin":
-        return _install_launchd(hour, minute, log, subcommand, backend)
-    return _install_cron(hour, minute, log, subcommand, backend)
+        return _install_launchd(hour, minute, log, subcommand, backend, every_minutes)
+    return _install_cron(hour, minute, log, subcommand, backend, every_minutes)
 
 
-def uninstall() -> None:
+def uninstall(subcommand: str | None = None) -> None:
+    if subcommand is not None and subcommand not in SUBCOMMANDS:
+        raise ValueError(f"unsupported schedule subcommand: {subcommand!r}")
     if sys.platform == "darwin":
-        _uninstall_launchd()
+        _uninstall_launchd(subcommand)
     else:
-        _uninstall_cron()
+        _uninstall_cron(subcommand)
 
 
 def run_now(subcommand: str = "run") -> None:
     """Start the installed job now, to check it works."""
     if sys.platform == "darwin":
-        subprocess.run(["launchctl", "kickstart", "-k", f"{domain()}/{LABEL}"], check=True)
+        subprocess.run(["launchctl", "kickstart", "-k", f"{domain()}/{label_for(subcommand)}"], check=True)
     else:
         subprocess.run([str(sift_command()), subcommand], check=True)

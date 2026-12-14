@@ -44,15 +44,22 @@ def main(argv: list[str] | None = None) -> None:
     extract_cmd.add_argument("--model", default="sonnet")
     extract_cmd.add_argument("transcript")
 
-    schedule_cmd = commands.add_parser("schedule", help="run sift daily with launchd (macOS) or cron (Linux)")
+    schedule_cmd = commands.add_parser(
+        "schedule", help="run sift on a daily or interval schedule with launchd (macOS) or cron (Linux)"
+    )
     schedule_cmd.add_argument("action", choices=["install", "uninstall", "run-now"])
-    schedule_cmd.add_argument("--at", default="03:00", help="daily run time, HH:MM (default 03:00)")
+    schedule_cmd.add_argument("--at", default=None, help="daily run time, HH:MM (default 03:00)")
+    schedule_cmd.add_argument(
+        "--every",
+        default=None,
+        help="repeating interval instead of --at, e.g. 15m, 30m, 1h, 2h, 6h",
+    )
     schedule_cmd.add_argument(
         "--command",
         dest="subcommand",
         choices=schedule.SUBCOMMANDS,
-        default="run",
-        help="which sift command to schedule (default run)",
+        default=None,
+        help="which sift command to schedule or uninstall (default: run, or all for uninstall)",
     )
 
     setup_cmd = commands.add_parser(
@@ -72,6 +79,16 @@ def main(argv: list[str] | None = None) -> None:
         help="analysis LLM backend (claude, codex, gemini, anthropic, openai)",
     )
     setup_cmd.add_argument("--at", default="03:00", help="daily schedule time, HH:MM (default 03:00)")
+    setup_cmd.add_argument(
+        "--every",
+        default=None,
+        help="repeating interval instead of --at (e.g. 30m, 1h), ideal for --role archive",
+    )
+    setup_cmd.add_argument(
+        "--archive-every",
+        default=None,
+        help="also schedule periodic `sift archive` on --role primary (e.g. 30m, 1h)",
+    )
     setup_cmd.add_argument("--no-schedule", action="store_true", help="skip installing the daily schedule")
     setup_cmd.add_argument("--no-verify", action="store_true", help="skip running `sift archive` to verify")
 
@@ -100,18 +117,33 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Cost reported by {settings.backend}: ${cost:.2f}.")
     elif args.command == "schedule":
         if args.action == "install":
-            hour, minute = setup.parse_time(args.at)
+            if args.at is not None and args.every is not None:
+                parser.error("use either --at or --every, not both")
+            subcommand = args.subcommand or "run"
+            at = args.at or "03:00"
+            hour, minute = setup.parse_time(at)
+            every_minutes = schedule.parse_interval(args.every) if args.every is not None else None
             settings = config.load()
             log = settings.state_dir / "sift.log"
             installed = schedule.install(
-                hour, minute, log, subcommand=args.subcommand, backend=settings.backend
+                hour,
+                minute,
+                log,
+                subcommand=subcommand,
+                backend=settings.backend,
+                every_minutes=every_minutes,
             )
-            print(f"installed {installed} (`sift {args.subcommand}`), daily at {args.at}, logging to {log}")
+            cadence = (
+                f"every {schedule.format_interval(every_minutes)}"
+                if every_minutes is not None
+                else f"daily at {at}"
+            )
+            print(f"installed {installed} (`sift {subcommand}`), {cadence}, logging to {log}")
         elif args.action == "uninstall":
-            schedule.uninstall()
+            schedule.uninstall(subcommand=args.subcommand)
             print("uninstalled")
         else:
-            schedule.run_now(subcommand=args.subcommand)
+            schedule.run_now(subcommand=args.subcommand or "run")
             print("started")
     elif args.command == "setup":
         lines = setup.setup(
@@ -120,6 +152,8 @@ def main(argv: list[str] | None = None) -> None:
             state_dir=args.state_dir,
             backend=args.backend,
             at=args.at,
+            every=args.every,
+            archive_every=args.archive_every,
             install_schedule=not args.no_schedule,
             verify=not args.no_verify,
         )

@@ -86,7 +86,9 @@ def test_archive_mode_and_non_claude_backends_search_path(
 
     def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         if cmd == ["crontab", "-l"]:
-            return subprocess.CompletedProcess(cmd, 0, stdout="0 1 * * * echo keep\nold # sift-schedule\n")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="0 1 * * * echo keep\nold # sift-archive\n0 3 * * * run # sift-schedule\n"
+            )
         if cmd == ["crontab", "-"]:
             written.append(str(kwargs.get("input", "")))
             return subprocess.CompletedProcess(cmd, 0)
@@ -95,22 +97,74 @@ def test_archive_mode_and_non_claude_backends_search_path(
     monkeypatch.setattr(schedule.subprocess, "run", fake_run)
     assert schedule.install(4, 15, tmp_path / "sift.log", subcommand="archive") == "crontab"
     assert "0 1 * * * echo keep" in written[-1]
-    assert "old # sift-schedule" not in written[-1]
+    assert "0 3 * * * run # sift-schedule" in written[-1]
+    assert "old # sift-archive" not in written[-1]
     assert '15 4 * * * PATH="/b/bin:/usr/bin:/bin" "/p/.venv/bin/sift" archive' in written[-1]
+    assert schedule.ARCHIVE_CRON_MARKER in written[-1]
+
+    schedule.uninstall("archive")
+    assert "0 3 * * * run # sift-schedule" in written[-1]
+    assert schedule.ARCHIVE_CRON_MARKER not in written[-1]
 
     schedule.uninstall()
     assert written[-1] == "0 1 * * * echo keep\n"
 
 
-def test_cli_schedule_install_parses_the_time(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_parse_interval_and_interval_schedules(tmp_path: Path) -> None:
+    assert schedule.parse_interval("30m") == 30
+    assert schedule.parse_interval("60m") == 60
+    assert schedule.parse_interval("1h") == 60
+    assert schedule.parse_interval("6H") == 360
+    assert schedule.format_interval(30) == "30m"
+    assert schedule.format_interval(60) == "1h"
+    for bad in ("0m", "45m", "90m", "2d", "abc"):
+        with pytest.raises(ValueError, match="interval"):
+            schedule.parse_interval(bad)
+
+    cmd = Path("/p/.venv/bin/sift")
+    data = plistlib.loads(
+        schedule.plist(0, 0, tmp_path / "sift.log", "/usr/bin", cmd, "archive", every_minutes=30)
+    )
+    assert data["Label"] == schedule.ARCHIVE_LABEL
+    assert data["ProgramArguments"] == [str(cmd), "archive"]
+    assert data["StartInterval"] == 1800
+    assert "StartCalendarInterval" not in data
+
+    assert schedule.cron_line(
+        0, 0, tmp_path / "sift.log", "/usr/bin", cmd, "archive", every_minutes=30
+    ).startswith("*/30 * * * * ")
+    assert schedule.cron_line(
+        0, 0, tmp_path / "sift.log", "/usr/bin", cmd, "archive", every_minutes=60
+    ).startswith("0 * * * * ")
+    assert schedule.cron_line(
+        0, 0, tmp_path / "sift.log", "/usr/bin", cmd, "archive", every_minutes=120
+    ).startswith("0 */2 * * * ")
+
+
+def test_cli_schedule_install_parses_the_time_and_interval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     got: dict[str, object] = {}
 
     def fake_install(
-        h: int, m: int, log: Path, subcommand: str = "run", backend: str | None = "claude"
+        h: int,
+        m: int,
+        log: Path,
+        subcommand: str = "run",
+        backend: str | None = "claude",
+        *,
+        every_minutes: int | None = None,
     ) -> str:
-        got.update(h=h, m=m, subcommand=subcommand, backend=backend)
+        got.update(h=h, m=m, subcommand=subcommand, backend=backend, every_minutes=every_minutes)
         return str(tmp_path)
 
     monkeypatch.setattr(schedule, "install", fake_install)
     cli.main(["schedule", "install", "--at", "04:30", "--command", "archive"])
-    assert got == {"h": 4, "m": 30, "subcommand": "archive", "backend": "claude"}
+    assert got == {"h": 4, "m": 30, "subcommand": "archive", "backend": "claude", "every_minutes": None}
+
+    got.clear()
+    cli.main(["schedule", "install", "--every", "30m", "--command", "archive"])
+    assert got == {"h": 3, "m": 0, "subcommand": "archive", "backend": "claude", "every_minutes": 30}
+
+    with pytest.raises(SystemExit):
+        cli.main(["schedule", "install", "--at", "03:00", "--every", "30m"])
