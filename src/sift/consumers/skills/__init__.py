@@ -71,12 +71,13 @@ def warnings(report: Report) -> list[str]:
 
 def pending(archive_dir: Path, st: State, since: float | None, until: float | None) -> list[Path]:
     """Archived `.md` transcripts that are new or changed since they were last extracted."""
-    return common.pending_transcripts(archive_dir, st.load_session, since, until)
+    return common.pending_transcripts(archive_dir, st.load_session, since, until, st.save_session)
 
 
 def extract_one(path: Path, settings: Settings) -> dict[str, Any]:
     result = extract.extract_archive(path, settings.models["extract"])
     result["mtime"] = path.stat().st_mtime
+    result["content_hash"] = common.file_hash(path)
     return result
 
 

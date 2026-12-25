@@ -101,6 +101,8 @@ def archive(settings: Settings, warnings: list[str] | None = None) -> int:
             rendered = transcript.render(header, raw.body)
             target = folder / file_name(header)
             copy = existing.get(session_id)
+            if copy and copy == target and target.read_text(encoding="utf-8") == rendered:
+                continue
             if copy and copy != target:
                 copy.unlink()
             target.write_text(rendered, encoding="utf-8")

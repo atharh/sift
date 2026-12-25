@@ -39,6 +39,32 @@ def test_copies_each_session_once_and_again_when_it_changes(settings: Settings) 
     assert len(list(archive.archive_dir(settings).iterdir())) == 1
 
 
+def test_skips_rewriting_when_compacted_content_is_unchanged(settings: Settings) -> None:
+    path = transcript(settings, "s1", "renew the insurance", age=3600)
+    assert archive.archive(settings) == 1
+    copy = archive.archive_dir(settings) / f"{HEAD['timestamp'][:10]}_demo-app_claude-code_s1.md"
+    original_mtime_ns = copy.stat().st_mtime_ns
+
+    # Append a non-compacted system record so the raw mtime changes but compacted text does not.
+    write_transcript(
+        path,
+        [user("renew the insurance"), {"type": "system", "subtype": "away_summary", "content": "idle"}],
+        cwd="/home/me/demo-app",
+    )
+    bumped = time.time() - 1800
+    os.utime(path, (bumped, bumped))
+    assert archive.archive(settings) == 0
+    assert copy.stat().st_mtime_ns == original_mtime_ns
+
+    # A real new user turn changes compacted content and updates the archive.
+    write_transcript(path, [user("renew the insurance"), user("done")], cwd="/home/me/demo-app")
+    newer = time.time() - 600
+    os.utime(path, (newer, newer))
+    assert archive.archive(settings) == 1
+    assert copy.stat().st_mtime_ns == path.stat().st_mtime_ns
+    assert "U: done" in copy.read_text(encoding="utf-8")
+
+
 def test_keeps_copies_after_the_transcript_is_deleted(settings: Settings) -> None:
     path = transcript(settings, "s1", "renew the insurance")
     archive.archive(settings)

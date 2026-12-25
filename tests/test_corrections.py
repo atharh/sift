@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,13 @@ def test_second_violation_proposes_barrier_while_single_stays_on_watch_list(
 
     # Second run skips already-scanned sessions and makes zero calls.
     model.calls.clear()
+    corrections.run(folder, settings)
+    assert model.calls == []
+
+    # Touching an archived file without changing content also makes zero calls.
+    s1_path = next(folder.glob("*_s1.md"))
+    bumped = s1_path.stat().st_mtime + 60
+    os.utime(s1_path, (bumped, bumped))
     corrections.run(folder, settings)
     assert model.calls == []
 

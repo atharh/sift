@@ -44,20 +44,74 @@ def test_second_run_reads_nothing_and_writes_nothing(setup, monkeypatch: pytest.
 
 
 def test_a_changed_transcript_is_reread_without_double_counting(
-    setup, monkeypatch: pytest.MonkeyPatch
+    setup, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings, written, session = setup
     model = FakeModel({"s1": [LAND], "s2": [LAND]})
     monkeypatch.setattr(llm, "run", model)
     session("s1")
-    session("s2")
+    s2 = session("s2")
     run.run()
-    session("s2", age=1800)
+    write_transcript(s2, [user("work in s2"), user("more work in s2")], str(repo))
+    stamp = time.time() - 1800
+    os.utime(s2, (stamp, stamp))
+    model.calls.clear()
     run.run()
+    assert "extract s2" in model.calls
     st = State(settings.state_dir)
     [wid] = st.workflows
     assert len(st.counts()[wid].sessions) == 2
     assert written == [("Land a branch", 2)]
+
+
+def test_mtime_bump_without_content_change_skips_reextraction(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings, _written, session = setup
+    model = FakeModel({"s1": [LAND], "s2": [LAND]})
+    monkeypatch.setattr(llm, "run", model)
+    session("s1")
+    session("s2")
+    run.run()
+
+    # Touching the archived file (e.g. git sync or external tool) changes mtime without changing bytes.
+    archived = archive.copies(settings)["s2"]
+    bumped = archived.stat().st_mtime + 120
+    os.utime(archived, (bumped, bumped))
+
+    model.calls.clear()
+    run.run()
+    assert model.calls == []
+    saved = State(settings.state_dir).load_session("s2")
+    assert saved is not None
+    assert saved["mtime"] == archived.stat().st_mtime
+
+
+def test_legacy_underscore_session_id_is_not_reextracted(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings, _written, _session = setup
+    folder = archive.archive_dir(settings)
+    folder.mkdir(parents=True)
+    header = transcript.TranscriptHeader(
+        schema_version=1,
+        session="rs_b69e720d-305c",
+        agent="grok",
+        machine="mac",
+        started="",
+        repo="unknown",
+        repo_id="local/mac/unknown",
+        directory="",
+    )
+    body = "# session rs_b69e720d-305c in ? at ?\nU: hello from grok\n"
+    legacy_path = folder / "undated_unknown_grok_rs_b69e720d-305c.md"
+    legacy_path.write_text(transcript.render(header, body), encoding="utf-8")
+
+    model = FakeModel({"rs_b69e720d-305c": [LAND]})
+    monkeypatch.setattr(llm, "run", model)
+    text = Path(run.run(do_archive=False)).read_text(encoding="utf-8")
+    assert "Sessions read: 1" in text
+
+    model.calls.clear()
+    text = Path(run.run(do_archive=False)).read_text(encoding="utf-8")
+    assert "Sessions read: 0" in text
+    assert model.calls == []
 
 
 def test_a_third_session_updates_the_count(setup, monkeypatch: pytest.MonkeyPatch) -> None:

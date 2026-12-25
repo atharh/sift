@@ -1,11 +1,12 @@
 """Shared helpers for archive consumers: pending-file scan, batching, and parallel LLM execution."""
 
 import concurrent.futures
+import hashlib
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
-from .. import llm
+from .. import llm, transcript
 
 T = TypeVar("T")
 
@@ -16,11 +17,34 @@ class ReportLike(Protocol):
     limit_hit: bool
 
 
+def file_hash(path: Path) -> str:
+    """SHA-256 hex digest of an archived transcript's bytes."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _load_saved_for_path(
+    path: Path, load_saved: Callable[[str], dict[str, Any] | None]
+) -> dict[str, Any] | None:
+    """Look up saved consumer state by filename suffix, falling back to frontmatter `session`."""
+    filename_id = path.stem.rsplit("_", 1)[-1]
+    saved = load_saved(filename_id)
+    if saved is not None:
+        return saved
+    try:
+        header, _ = transcript.parse(path.read_text(encoding="utf-8"), path)
+    except (OSError, transcript.FrontmatterError):
+        return None
+    if header.session == filename_id:
+        return None
+    return load_saved(header.session)
+
+
 def pending_transcripts(
     archive_dir: Path,
     load_saved: Callable[[str], dict[str, Any] | None],
     since: float | None,
     until: float | None,
+    save_saved: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[Path]:
     """Archived `.md` transcripts that are new or changed since last processed."""
     if not archive_dir.exists():
@@ -30,10 +54,15 @@ def pending_transcripts(
         mtime = path.stat().st_mtime
         if (since and mtime < since) or (until and mtime >= until):
             continue
-        session_id = path.stem.rsplit("_", 1)[-1]
-        saved = load_saved(session_id)
-        if saved and saved.get("mtime") == mtime:
-            continue
+        saved = _load_saved_for_path(path, load_saved)
+        if saved:
+            if saved.get("mtime") == mtime:
+                continue
+            saved_hash = saved.get("content_hash")
+            if isinstance(saved_hash, str) and saved_hash == file_hash(path):
+                if save_saved is not None:
+                    save_saved({**saved, "mtime": mtime})
+                continue
         found.append(path)
     return sorted(found, key=lambda p: p.stat().st_mtime)
 

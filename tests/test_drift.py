@@ -1,4 +1,5 @@
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -122,5 +123,12 @@ def test_drift_consumer_detects_skipped_and_worked_around_and_caches(
 
     # Second run on unchanged transcripts makes zero LLM calls (cached by mtime).
     calls.clear()
+    drift.run(archive.archive_dir(s), s)
+    assert calls == []
+
+    # Touching archived transcripts without changing content also makes zero LLM calls (cached by hash).
+    for archived in archive.archive_dir(s).glob("*.md"):
+        bumped = archived.stat().st_mtime + 60
+        os.utime(archived, (bumped, bumped))
     drift.run(archive.archive_dir(s), s)
     assert calls == []

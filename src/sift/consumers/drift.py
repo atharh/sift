@@ -44,6 +44,7 @@ DRIFT_SCHEMA = {
 class DriftCandidate:
     path: Path
     mtime: float
+    content_hash: str
     header: transcript.TranscriptHeader
     skill: str
     skill_path: Path
@@ -166,14 +167,26 @@ def pending_candidates(
                 if skill in installed_paths:
                     pairs.append((skill, "worked_around"))
 
+        file_digest: str | None = None
         for skill, trigger in pairs:
             saved = st_drift.load_item(header.session, skill)
-            if saved and saved.get("mtime") == mtime and saved.get("trigger") == trigger:
-                continue
+            if saved and saved.get("trigger") == trigger:
+                if saved.get("mtime") == mtime:
+                    continue
+                saved_hash = saved.get("content_hash")
+                if isinstance(saved_hash, str):
+                    if file_digest is None:
+                        file_digest = common.file_hash(path)
+                    if saved_hash == file_digest:
+                        st_drift.save_item({**saved, "mtime": mtime})
+                        continue
+            if file_digest is None:
+                file_digest = common.file_hash(path)
             candidates.append(
                 DriftCandidate(
                     path=path,
                     mtime=mtime,
+                    content_hash=file_digest,
                     header=header,
                     skill=skill,
                     skill_path=installed_paths[skill],
@@ -203,6 +216,7 @@ def analyze_one(candidate: DriftCandidate, settings: Settings) -> dict[str, Any]
         "repo": candidate.header.repo_id,
         "agent": candidate.header.agent,
         "mtime": candidate.mtime,
+        "content_hash": candidate.content_hash,
         "skill": candidate.skill,
         "skill_path": str(candidate.skill_path),
         "trigger": candidate.trigger,

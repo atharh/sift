@@ -124,7 +124,7 @@ class GroupStats:
 
 def pending(archive_dir: Path, st: CorrectionState, since: float | None, until: float | None) -> list[Path]:
     """Archived `.md` transcripts not yet scanned (or changed since last scan)."""
-    return common.pending_transcripts(archive_dir, st.load_session, since, until)
+    return common.pending_transcripts(archive_dir, st.load_session, since, until, st.save_session)
 
 
 def extract_one(path: Path, settings: Settings) -> dict[str, Any]:
@@ -136,6 +136,7 @@ def extract_one(path: Path, settings: Settings) -> dict[str, Any]:
         "repo": header.repo_id,
         "agent": header.agent,
         "mtime": path.stat().st_mtime,
+        "content_hash": common.file_hash(path),
         "corrections": [],
         "cost_usd": 0.0,
     }
